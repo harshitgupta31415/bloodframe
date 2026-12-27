@@ -1,0 +1,61 @@
+// Typed-array adapter for the same Blood exports used by native callers.
+export async function createBloodframe(source = new URL('./bloodframe.wasm', import.meta.url)) {
+  if (source instanceof URL || typeof source === 'string') {
+    const response = await fetch(source)
+    if (!response.ok) throw Error('Failed to load Bloodframe: ' + response.status)
+    source = await response.arrayBuffer()
+  }
+  const wasm = await WebAssembly.instantiate(source)
+  const e = (wasm.instance ?? wasm).exports
+  e.__wasm_call_ctors?.()
+
+  function positive(n) {
+    if (!Number.isSafeInteger(n) || n < 1 || n > 0xffffffff) throw RangeError('Expected a positive uint32')
+    return n
+  }
+
+  // All slices start on aligned boundaries. Copy results before releasing the block.
+  function call(inputs, Type, capacity, run) {
+    const aligned = n => Math.ceil(n / 16) * 16
+    const size = inputs.reduce((n, a) => n + aligned(a.byteLength), aligned(capacity * Type.BYTES_PER_ELEMENT))
+    if (size > 128 * 1024 * 1024) throw RangeError('Browser adapter limit is 128 MiB per call')
+    const bytes = Math.max(16, size)
+    const base = e.blood_alloc(bytes, 16)
+    if (!base) throw RangeError('Insufficient WebAssembly memory')
+    try {
+      let ptr = base
+      const args = []
+      for (const input of inputs) {
+        new Uint8Array(e.memory.buffer, ptr, input.byteLength).set(
+          new Uint8Array(input.buffer, input.byteOffset, input.byteLength))
+        args.push(ptr, input.length)
+        ptr += aligned(input.byteLength)
+      }
+      const length = run(args, ptr, capacity)
+      if (length < 0 || length > capacity) throw RangeError('Invalid bloodframe input')
+      return new Type(e.memory.buffer, ptr, length).slice()
+    } finally {
+      e.blood_free(base, bytes)
+    }
+  }
+
+  function columns(values,valid) {
+    if (!(values instanceof Int32Array && valid instanceof Uint8Array)) throw TypeError('Expected Int32Array and Uint8Array')
+  }
+  return {
+    select(values,low,high,valid=new Uint8Array()) {
+      columns(values,valid)
+      for(const x of [low,high]) if(!Number.isInteger(x)||x < -2147483648||x > 2147483647) throw RangeError('Expected int32 bounds')
+      return call([values,valid],Uint32Array,values.length,(a,d,n)=>e.bf_select(...a,low,high,d,n))
+    },
+    group(keys,values,ids,groups) {
+      if(!(keys instanceof Uint32Array && values instanceof Int32Array && ids instanceof Uint32Array)) throw TypeError('Invalid typed columns')
+      return call([keys,values,ids],BigInt64Array,4*positive(groups),(a,d,n)=>4*e.bf_group(...a,groups,d,n))
+    },
+    rolling(values,width,valid=new Uint8Array()) {
+      columns(values,valid)
+      positive(width)
+      return call([values,valid],BigInt64Array,2*values.length,(a,d,n)=>2*e.bf_window(...a,width,d,n))
+    }
+  }
+}
