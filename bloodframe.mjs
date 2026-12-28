@@ -84,7 +84,33 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       if(!field)throw RangeError('Unknown column '+name)
       return {...field,values:field.values.slice(),valid:field.valid.slice()}
     }
-    return Object.freeze({length,column,
+
+    // Read directly from the immutable column snapshot. No second table copy.
+    function* csvChunks({delimiter=',',nullMarker='',batchRows=512}={}){
+      if(![',',';','|','\t'].includes(delimiter)||!Number.isInteger(batchRows)||batchRows<1||
+        batchRows>10000||typeof nullMarker!=='string')throw TypeError('Invalid CSV options')
+      const columns=[...fields.values()],enc=new TextEncoder()
+      for(let i=-1;i<length;){
+        const cells=[],end=Math.min(length,i+batchRows)
+        for(;i<end;i++)for(const col of columns){
+          const missing=i>=0&&col.valid.length&&!col.valid[i]
+          const text=i<0?col.name:missing?nullMarker:String(col.values[i])
+          if(i>=0&&!missing&&text===nullMarker)throw Error('Ambiguous null marker at row '+(i+1))
+          if(text.includes('\0')||!text.isWellFormed())throw TypeError('Invalid CSV text')
+          cells.push(text)
+        }
+        const input=enc.encode(cells.join('\0')+'\0')
+        if(input.length>4194304)throw RangeError('Reduce batchRows')
+        const result=call([input],Uint8Array,Math.min(4194304,3*input.length),(args,p,n)=>{
+          const written=e.bf_write(...args,columns.length,delimiter.charCodeAt(0),p,n)
+          if(written<0)throw RangeError('Invalid input or batch too large. Reduce batchRows')
+          return written
+        })
+        yield result
+        if(i<length)yield Uint8Array.of(13,10)
+      }
+    }
+    return Object.freeze({length,column,csvChunks,
       schema:Object.freeze([...fields.values()].map(({name,type})=>Object.freeze({name,type}))),
       join(other,key,{rightKey=key,how='inner',maxRows=1000000}={}){
         const left=column(key),right=other.column(rightKey)
@@ -93,7 +119,8 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       }})
   }
 
-  function fromRows(rows,{types={}}={}){
+  function fromRows(rows,{types={},nullMarker=''}={}){
+    if(typeof nullMarker!=='string')throw TypeError('Expected string null marker')
     if(!Array.isArray(rows)||!rows.length||!Array.isArray(rows[0])||!rows[0].length)
       throw TypeError('Expected header and rows')
     const [names,...body]=rows
@@ -111,7 +138,7 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
         const x=row[j]
         if(typeof x!=='string'||!x.isWellFormed())throw TypeError('Expected text at row '+(i+2)+', column '+(j+1))
         strings.push(x)
-        if(x==='')continue
+        if(x===nullMarker)continue
         valid[i]=1
         seen=true
         if(!/^(0|-?[1-9][0-9]*)$/.test(x)||Number(x)<-2147483648||Number(x)>2147483647){
@@ -127,6 +154,8 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
 
   function csvReader(options={}){
     const decoder=new TextDecoder('utf-8',{fatal:true}),encoder=new TextEncoder()
+    const delimiter=options.delimiter??','
+    if(![',',';','|','\t'].includes(delimiter))throw TypeError('Invalid delimiter')
     const fields=[],rows=[]
     let state=0,active=true,total=0,count=0,field='',dirty=false
     function commitField(){
@@ -148,7 +177,7 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       const src=encoder.encode(decoder.decode(bytes,{stream}))
       if(!src.length)return
       const actions=call([src],Uint8Array,src.length,(a,p,n)=>{
-        state=e.bf_csv_step(...a,state,p,n)
+        state=e.bf_delimited(...a,delimiter.charCodeAt(0),state,p,n)
         if(state<0)throw SyntaxError('Unexpected quote or text after closing quote')
         return n
       })
