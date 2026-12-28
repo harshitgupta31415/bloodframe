@@ -46,6 +46,29 @@ export const config={
           "Unmatched only"
         ]
       ]
+    },
+    {
+      "id": "orders",
+      "label": "Orders CSV · event, region, amount",
+      "value": "event,region,amount\n9,East,80\n4,\"West, HQ\",0\n9,East,45\n2,East,-5\n5,\"West, HQ\",20\n5,\"West, HQ\",\n,East,3",
+      "kind": "text",
+      "rows": 8
+    },
+    {
+      "id": "policy",
+      "label": "Duplicate policy",
+      "value": "last",
+      "kind": "select",
+      "options": [
+        [
+          "last",
+          "Keep last"
+        ],
+        [
+          "first",
+          "Keep first"
+        ]
+      ]
     }
   ]
 }

@@ -12,6 +12,8 @@
 <div class="grid">
 <section><div class="bar"><h2>Input</h2><button class="quiet" id="reset">Reset sample</button></div>
 <p class="hint">Both files need a header. Use signed integer keys. Empty keys do not match. Leading zeros are rejected to protect text identifiers. Limit 1 MiB per file and 50,000 pairs.</p>
+<label for="mode">Workflow</label>
+<select id="mode"><option value="join">Join two CSV tables</option><option value="orders">Clean orders and reconcile totals</option></select>
 <div id="inputs"></div><div class="tools"><button class="primary" id="run">Join tables</button><button id="stop" hidden>Cancel</button></div></section>
 <section><div class="bar"><h2>Results</h2><span class="tag">Bloodframe</span></div>
 <p role="status" id="status">Loading sample…</p>

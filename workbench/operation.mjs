@@ -1,3 +1,4 @@
+import {cleanOrders,csv} from './orders.mjs'
 import {createBloodframe} from '../bloodframe.mjs'
 async function load(url){
   const response=await fetch(url)
@@ -8,6 +9,15 @@ async function load(url){
 export async function execute(input,read=load){
   const bytes=await read(new URL('../bloodframe.wasm',import.meta.url))
   const api=await createBloodframe(bytes)
+  if(input.mode==='orders'){
+    const report=cleanOrders(api,input.orders,input.policy)
+    const rows=report.groups.map(g=>({...g,sources:g.sources.join(', ')}))
+    const {profile,accepted,rejected}=report
+    return {report,rows,stats:{Accepted:accepted.length,Rejected:rejected.length,
+      'Blank amounts':profile.missing,'Valid zeros':profile.zeros},
+      message:'Source IDs start at zero. Inspect all retained and rejected rows below. CSV exports preserve input text. Only open trusted data in spreadsheets.',
+      audit:[csv(accepted),csv(rejected,true)]}
+  }
   function parse(csv,key){
     const reader=api.csvReader({types:{[key]:'int32'}})
     reader.push(new TextEncoder().encode(csv))

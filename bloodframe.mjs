@@ -182,6 +182,26 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
 
   return {
     csvReader,fromRows,table,join,
+    unique(keys,valid=new Uint8Array(),policy='last'){
+      columns(keys,valid)
+      if(!['first','last'].includes(policy))throw TypeError('Choose first or last')
+      return call([keys,valid],Uint32Array,2*keys.length,
+        (a,d,n)=>e.bf_unique(...a,Number(policy==='last'),d,n))
+    },
+    required(rows,validities=[]){
+      if(!Number.isInteger(rows)||rows<0||rows>2147483647||!Array.isArray(validities))
+        throw RangeError('Invalid row count or validity list')
+      const flags=validities.filter(v=>v!==undefined&&v!==null)
+      for(const column of flags){
+        if(!(column instanceof Uint8Array)||(column.length&&column.length!==rows))
+          throw RangeError('Validity length mismatch')
+      }
+      const columns=flags.filter(v=>v.length)
+      if(rows*(4+columns.length)>128*1024*1024)throw RangeError('Selection exceeds adapter limit')
+      const joined=new Uint8Array(rows*columns.length)
+      columns.forEach((col,i)=>joined.set(col,i*rows))
+      return call([joined],Uint32Array,rows,(a,d,n)=>e.bf_required(...a,rows,d,n))
+    },
     order(values,valid=new Uint8Array(),{descending=false,nulls='last'}={}) {
       columns(values,valid)
       if(typeof descending!=='boolean'||!['first','last'].includes(nulls))

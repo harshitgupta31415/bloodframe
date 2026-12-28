@@ -62,6 +62,19 @@ function show(result){
     item.prepend(element('strong',value))
     get('metrics').append(item)
   }
+  if(result.audit){
+    download('Accepted CSV',new Blob([result.audit[0]],{type:'text/csv'}),'accepted.csv')
+    download('Rejected CSV',new Blob([result.audit[1]],{type:'text/csv'}),'rejected.csv')
+    for(const key of ['accepted','rejected']){
+      const records=report[key]
+      const detail=element('details')
+      detail.append(element('summary',key+' rows ('+records.length+')'))
+      const preview=element('pre',JSON.stringify(records.slice(0,100),null,2))
+      if(records.length>100)preview.prepend('First 100 rows only. Download the full CSV.\n')
+      detail.append(preview)
+      get('table').append(detail)
+    }
+  }
   if(picture)draw(picture)
   if(rows.length){
     const table=element('table'),head=table.createTHead().insertRow(),body=table.createTBody()
@@ -106,9 +119,10 @@ async function build(sample=false){
   get('stop').hidden=false
   status('Processing…')
   try{
-    const data={sample}
+    const data={sample,mode:get('mode').value}
     for(const field of config.fields){
       const node=get(field.id)
+      if(node.hidden)continue
       if(field.kind==='image'||field.kind==='wav'){
         const file=node.files[0]
         if(file){
@@ -178,6 +192,21 @@ function reset(){
   for(const f of config.fields)if(f.value!==undefined)get(f.id).value=f.value
   build(true)
 }
+const hint=document.querySelector('.hint'), joinHint=hint.textContent
+function selectMode(){
+  const orders=get('mode').value==='orders'
+  for(const f of config.fields){
+    const hidden=['orders','policy'].includes(f.id)!==orders
+    const node=get(f.id),label=node.labels[0]
+    node.hidden=label.hidden=hidden
+    if(f.kind==='text')label.previousElementSibling.hidden=hidden
+  }
+  hint.textContent=orders?'Use exactly event, region and amount. Event and amount are signed integers. Choose which duplicate to keep before dropping incomplete rows. Limit 1 MiB.':joinHint
+  get('run').textContent=orders?'Clean orders':'Join tables'
+}
+if(new URL(location.href).searchParams.get('mode')==='orders')get('mode').value='orders'
+get('mode').onchange=()=>{selectMode();build(false)}
+selectMode()
 get('run').onclick=()=>build(false)
 get('reset').onclick=reset
 get('stop').onclick=()=>{clear();status('Cancelled.')}
