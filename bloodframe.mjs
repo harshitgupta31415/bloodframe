@@ -42,7 +42,146 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
   function columns(values,valid) {
     if (!(values instanceof Int32Array && valid instanceof Uint8Array)) throw TypeError('Expected Int32Array and Uint8Array')
   }
+  function join(left,right,{how='inner',leftValid=new Uint8Array(),rightValid=new Uint8Array(),maxRows=1000000}={}){
+    columns(left,leftValid)
+    columns(right,rightValid)
+    const mode=['inner','left','anti'].indexOf(how)
+    if(mode<0||!Number.isSafeInteger(maxRows)||maxRows<0||maxRows>2147483647)
+      throw RangeError('Invalid join mode or row budget')
+    const inputs=[left,leftValid,right,rightValid],scratch=5*right.length+2
+    let rows
+    call(inputs,Int32Array,scratch,(a,p)=>{
+      rows=e.bf_join(...a,mode,p,scratch,p,0)
+      if(rows<0||rows>maxRows)throw RangeError('Invalid shape or join result exceeds budget')
+      return 0
+    })
+    if(!rows)return new Int32Array()
+    return call(inputs,Int32Array,2*rows+scratch,(a,p)=>{
+      const used=e.bf_join(...a,mode,p+8*rows,scratch,p,2*rows)
+      return used===rows?2*rows:-1
+    })
+  }
+
+  // Copy on entry and exit. No mutable typed arrays escape the table closure.
+  function table(entries){
+    if(!Array.isArray(entries)||!entries.length)throw TypeError('Expected named columns')
+    const fields=new Map()
+    let length
+    for(const {name,type,values,valid=new Uint8Array()} of entries){
+      if(typeof name!=='string'||!name.trim()||fields.has(name))throw TypeError('Expected unique names')
+      if(type==='int32')columns(values,valid)
+      else if(type!=='utf8'||!Array.isArray(values)||!(valid instanceof Uint8Array))
+        throw TypeError('Expected int32 or utf8 column')
+      length??=values.length
+      if(length!==values.length||(valid.length&&valid.length!==length))throw RangeError('Column length mismatch')
+      if(type==='utf8')for(const v of values){
+        if(typeof v!=='string'||!v.isWellFormed())throw TypeError('Expected valid Unicode')
+      }
+      fields.set(name,{name,type,values:type==='int32'?new Int32Array(values):values.slice(),valid:new Uint8Array(valid)})
+    }
+    function column(name){
+      const field=fields.get(name)
+      if(!field)throw RangeError('Unknown column '+name)
+      return {...field,values:field.values.slice(),valid:field.valid.slice()}
+    }
+    return Object.freeze({length,column,
+      schema:Object.freeze([...fields.values()].map(({name,type})=>Object.freeze({name,type}))),
+      join(other,key,{rightKey=key,how='inner',maxRows=1000000}={}){
+        const left=column(key),right=other.column(rightKey)
+        if(left.type!=='int32'||right.type!=='int32')throw TypeError('Join requires int32 keys')
+        return join(left.values,right.values,{how,maxRows,leftValid:left.valid,rightValid:right.valid})
+      }})
+  }
+
+  function fromRows(rows,{types={}}={}){
+    if(!Array.isArray(rows)||!rows.length||!Array.isArray(rows[0])||!rows[0].length)
+      throw TypeError('Expected header and rows')
+    const [names,...body]=rows
+    if(!types||typeof types!=='object'||Array.isArray(types))throw TypeError('Expected a column type map')
+    for(const name of Object.keys(types)){
+      if(!names.includes(name)||!['int32','utf8'].includes(types[name]))throw TypeError('Invalid override '+name)
+    }
+    for(const [i,row] of body.entries()){
+      if(!Array.isArray(row)||row.length!==names.length)throw RangeError('Wrong width at row '+(i+2))
+    }
+    return table(names.map((name,j)=>{
+      const strings=[],valid=new Uint8Array(body.length)
+      let integer=true,seen=false
+      for(const [i,row] of body.entries()){
+        const x=row[j]
+        if(typeof x!=='string'||!x.isWellFormed())throw TypeError('Expected text at row '+(i+2)+', column '+(j+1))
+        strings.push(x)
+        if(x==='')continue
+        valid[i]=1
+        seen=true
+        if(!/^(0|-?[1-9][0-9]*)$/.test(x)||Number(x)<-2147483648||Number(x)>2147483647){
+          if(Object.hasOwn(types,name)&&types[name]==='int32')
+            throw RangeError('Invalid int32 at row '+(i+2)+', column '+(j+1)+' ('+name+')')
+          integer=false
+        }
+      }
+      const type=Object.hasOwn(types,name)?types[name]:integer&&seen?'int32':'utf8'
+      return {name,type,valid,values:type==='int32'?Int32Array.from(strings,Number):strings}
+    }))
+  }
+
+  function csvReader(options={}){
+    const decoder=new TextDecoder('utf-8',{fatal:true}),encoder=new TextEncoder()
+    const fields=[],rows=[]
+    let state=0,active=true,total=0,count=0,field='',dirty=false
+    function commitField(){
+      if(++count>500000)throw RangeError('CSV exceeds 500000 fields')
+      fields.push(field)
+      field=''
+    }
+    function commitRow(){
+      commitField()
+      if(rows.length&&rows[0].length!==fields.length)throw RangeError('Wrong width at row '+(rows.length+1))
+      rows.push(fields.splice(0))
+      dirty=false
+    }
+    function consume(bytes,stream){
+      if(!(bytes instanceof Uint8Array))throw TypeError('Expected UTF-8 byte chunks')
+      total+=bytes.length
+      if(total>16*1024*1024)throw RangeError('CSV exceeds 16 MiB')
+      // Streaming decode handles a BOM or code point split over chunk boundaries.
+      const src=encoder.encode(decoder.decode(bytes,{stream}))
+      if(!src.length)return
+      const actions=call([src],Uint8Array,src.length,(a,p,n)=>{
+        state=e.bf_csv_step(...a,state,p,n)
+        if(state<0)throw SyntaxError('Unexpected quote or text after closing quote')
+        return n
+      })
+      const decode=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true})
+      let start=0
+      for(let i=0;i<src.length;i++){
+        if(actions[i]===1){dirty=true;continue}
+        if(start<i)field+=decode.decode(src.subarray(start,i))
+        start=i+1
+        if(actions[i]===3)commitRow()
+        else if(actions[i]===2){commitField();dirty=true}
+        else if(src[i]===34)dirty=true
+      }
+      if(start<src.length)field+=decode.decode(src.subarray(start))
+    }
+    return {
+      push(chunk){
+        if(!active)throw Error('Reader closed')
+        try{consume(chunk,true)}catch(error){active=false;throw error}
+      },
+      finish(){
+        if(!active)throw Error('Reader closed')
+        active=false
+        consume(new Uint8Array(),false)
+        if(state===2)throw SyntaxError('Truncated quoted field')
+        if(dirty)commitRow()
+        return fromRows(rows,options)
+      }
+    }
+  }
+
   return {
+    csvReader,fromRows,table,join,
     order(values,valid=new Uint8Array(),{descending=false,nulls='last'}={}) {
       columns(values,valid)
       if(typeof descending!=='boolean'||!['first','last'].includes(nulls))
