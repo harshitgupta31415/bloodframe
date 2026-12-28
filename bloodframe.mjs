@@ -231,6 +231,12 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       })
       return {values:new Int32Array(bytes.buffer,0,n),valid:bytes.subarray(4*n)}
     },
+    quality(keys,values,groups,valid=new Uint8Array()){
+      columns(values,valid)
+      if(!(keys instanceof Uint32Array))throw TypeError('Expected uint32 keys')
+      return call([keys,values,valid],Uint32Array,3*positive(groups),(a,d,n)=>
+        3*e.bf_quality(...a,groups,d,n))
+    },
     group(keys,values,ids,groups) {
       if(!(keys instanceof Uint32Array && values instanceof Int32Array && ids instanceof Uint32Array)) throw TypeError('Invalid typed columns')
       return call([keys,values,ids],BigInt64Array,4*positive(groups),(a,d,n)=>4*e.bf_group(...a,groups,d,n))
