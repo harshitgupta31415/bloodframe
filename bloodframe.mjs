@@ -145,7 +145,41 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       }))
       return {table:result,ids,total}
     }
-    return Object.freeze({length,column,csvChunks,query,
+
+    function merge(other,key,{rightKey=key,how='inner',prefix='right_',maxRows=1000000,
+      maxCells=5000000,include}={}){
+      if(typeof prefix!=='string'||!Number.isSafeInteger(maxCells)||maxCells<1||
+         !other||!Array.isArray(other.schema))throw TypeError('Invalid merge options')
+      const names=include??(how==='anti'?[]:other.schema.map(c=>c.name).filter(k=>k!==rightKey))
+      if(!Array.isArray(names)||new Set(names).size!==names.length||
+         how==='anti'&&names.length)throw RangeError('Invalid right projection')
+      const available=new Set(other.schema.map(c=>c.name))
+      for(const name of names)if(!available.has(name)||fields.has(prefix+name))
+        throw Error('Missing or conflicting column '+name)
+      const left=fields.get(key),right=other.column(rightKey)
+      if(left?.type!=='int32'||right.type!=='int32')throw TypeError('Join requires int32 keys')
+      if(!Number.isSafeInteger(maxRows)||maxRows<0)throw RangeError('Invalid row budget')
+      const budget=Math.min(maxRows,Math.floor(maxCells/(fields.size+names.length)))
+      const pairs=join(left.values,right.values,{how,maxRows:budget,
+        leftValid:left.valid,rightValid:right.valid})
+      const count=pairs.length/2
+      function projectColumn(col,name,side){
+        const valid=new Uint8Array(count)
+        const values=col.type==='int32'?new Int32Array(count):Array(count).fill('')
+        for(let i=0;i<count;i++){
+          const row=pairs[2*i+side]
+          if(row>=0&&(!col.valid.length||col.valid[row])){
+            values[i]=col.values[row]
+            valid[i]=1
+          }
+        }
+        return {name,type:col.type,values,valid}
+      }
+      const result=Array.from(fields.values(),c=>projectColumn(c,c.name,0))
+      for(const name of names)result.push(projectColumn(other.column(name),prefix+name,1))
+      return {table:table(result),pairs}
+    }
+    return Object.freeze({length,column,csvChunks,query,merge,
       schema:Object.freeze([...fields.values()].map(({name,type})=>Object.freeze({name,type}))),
       join(other,key,{rightKey=key,how='inner',maxRows=1000000}={}){
         const left=column(key),right=other.column(rightKey)
@@ -338,6 +372,17 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
     group(keys,values,ids,groups) {
       if(!(keys instanceof Uint32Array && values instanceof Int32Array && ids instanceof Uint32Array)) throw TypeError('Invalid typed columns')
       return call([keys,values,ids],BigInt64Array,4*positive(groups),(a,d,n)=>4*e.bf_group(...a,groups,d,n))
+    },
+
+    groupedRolling(keys,values,groups,width,valid=new Uint8Array()){
+      columns(values,valid);positive(groups);positive(width)
+      if(!(keys instanceof Uint32Array)||keys.length!==values.length)
+        throw TypeError('Expected equally long uint32 keys and int32 values')
+      const n=keys.length,work=n+groups
+      return call([keys,values,valid],BigInt64Array,2*n+Math.ceil(work/2),(a,p)=>{
+        const rows=e.bf_group_window(...a,groups,width,p+16*n,work,p,2*n)
+        return rows===n?2*n:-1
+      })
     },
     rolling(values,width,valid=new Uint8Array()) {
       columns(values,valid)
