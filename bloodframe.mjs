@@ -210,7 +210,42 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
   }
 
   return {
+
     csvReader,fromRows,table,join,
+    pivot(rowKeys,colKeys,values,height,width,{valid=new Uint8Array(),maxCells=250000}={}){
+      columns(values,valid)
+      positive(height);positive(width)
+      const n=values.length,size=height*width
+      if(!Number.isSafeInteger(maxCells)||maxCells<1||size>Math.min(maxCells,1000000))
+        throw RangeError('Pivot exceeds cell budget')
+      if(![rowKeys,colKeys].every(a=>a instanceof Uint32Array&&a.length===n)||
+         (valid.length&&valid.length!==n))throw TypeError('Mismatched pivot columns')
+      const keys=new Uint32Array(n),rows=new Uint32Array(size)
+      for(let i=0;i<n;i++){
+        if(rowKeys[i]>=height||colKeys[i]>=width)throw RangeError('Invalid key at row '+i)
+        keys[i]=rowKeys[i]*width+colKeys[i]
+        rows[keys[i]]++
+      }
+      const ids=this.select(values,-2147483648,2147483647,valid)
+      const raw=this.group(keys,values,ids,size)
+      const sums=new BigInt64Array(size),counts=new Uint32Array(size)
+      for(let i=0;i<size;i++){sums[i]=raw[4*i+1];counts[i]=Number(raw[4*i])}
+      return {height,width,rows,counts,sums}
+    },
+    topByGroup(keys,values,groups,k,valid=new Uint8Array()){
+      positive(groups);positive(k);columns(values,valid)
+      if(!(keys instanceof Uint32Array)||keys.length!==values.length||groups>1000000||
+         (valid.length&&valid.length!==keys.length))throw RangeError('Invalid grouped columns')
+      for(const key of keys)if(key>=groups)throw RangeError('Unknown group')
+      const order=this.order(values,valid,{descending:true,nulls:'last'})
+      const result=Array.from({length:groups},()=>[])
+      for(const id of order){
+        if(valid.length&&!valid[id])break
+        const group=result[keys[id]]
+        if(group.length<k)group.push(id)
+      }
+      return result
+    },
     unique(keys,valid=new Uint8Array(),policy='last'){
       columns(keys,valid)
       if(!['first','last'].includes(policy))throw TypeError('Choose first or last')
