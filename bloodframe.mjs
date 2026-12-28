@@ -48,6 +48,17 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       for(const x of [low,high]) if(!Number.isInteger(x)||x < -2147483648||x > 2147483647) throw RangeError('Expected int32 bounds')
       return call([values,valid],Uint32Array,values.length,(a,d,n)=>e.bf_select(...a,low,high,d,n))
     },
+    gather(values,ids,valid=new Uint8Array()) {
+      columns(values,valid)
+      if (!(ids instanceof Uint32Array)) throw TypeError('Expected Uint32Array row IDs')
+      const n=ids.length
+      // The values start on an aligned boundary. Validity immediately follows.
+      const bytes=call([values,valid,ids],Uint8Array,5*n,(a,d)=>{
+        const used=e.bf_gather(...a,d,n,d+4*n,n)
+        return used===n ? 5*n : -1
+      })
+      return {values:new Int32Array(bytes.buffer,0,n),valid:bytes.subarray(4*n)}
+    },
     group(keys,values,ids,groups) {
       if(!(keys instanceof Uint32Array && values instanceof Int32Array && ids instanceof Uint32Array)) throw TypeError('Invalid typed columns')
       return call([keys,values,ids],BigInt64Array,4*positive(groups),(a,d,n)=>4*e.bf_group(...a,groups,d,n))

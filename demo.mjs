@@ -21,6 +21,18 @@ try{
    tr.insertCell().textContent=name
    record.forEach((v,j)=>tr.insertCell().textContent=record[0]===0n&&j>=2?'—':String(v))
   })
+  const preview=ids.subarray(0,10)
+  const selected=api.gather(values,preview,valid)
+  get('picked').textContent=ids.length===0?'No readings match. Lower the minimum.':
+   'Showing '+preview.length+' of '+ids.length+' matches · original row IDs start at zero.'
+  const sample=get('sample')
+  sample.replaceChildren()
+  preview.forEach((id,i)=>{
+   const tr=sample.insertRow()
+   tr.insertCell().textContent=String(id)
+   tr.insertCell().textContent=names[keys[id]]
+   tr.insertCell().textContent=selected.valid[i]?String(selected.values[i]):'—'
+  })
   const canvas=get('series'), ctx=canvas.getContext('2d')
   ctx.clearRect(0,0,960,200)
   for(let i=0;i<120;i++){
