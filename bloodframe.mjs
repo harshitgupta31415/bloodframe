@@ -110,7 +110,42 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
         if(i<length)yield Uint8Array.of(13,10)
       }
     }
-    return Object.freeze({length,column,csvChunks,
+
+    function query({where=[],orderBy=[],project=[...fields.keys()],offset=0,limit=length}={}){
+      if(![where,orderBy,project].every(Array.isArray)||!project.length||
+         new Set(project).size!==project.length||!project.every(k=>fields.has(k))||
+         ![offset,limit].every(n=>Number.isSafeInteger(n)&&n>=0))
+        throw RangeError('Invalid projection or page')
+      function numeric(name){
+        const col=fields.get(name)
+        if(col?.type!=='int32')throw TypeError('Expected int32 field '+name)
+        return col
+      }
+      let ids=Uint32Array.from({length},(_,i)=>i)
+      for(const {name,min=-2147483648,max=2147483647} of where){
+        if(min>max)throw RangeError('Invalid range for '+name)
+        const {values,valid}=numeric(name)
+        const subset=api.gather(values,ids,valid)
+        const selected=api.select(subset.values,min,max,subset.valid)
+        ids=selected.map(i=>ids[i])
+      }
+      // Stable ordering from least to most significant key preserves source ties.
+      for(const {name,...settings} of orderBy.slice().reverse()){
+        const {values,valid}=numeric(name)
+        const subset=api.gather(values,ids,valid)
+        ids=api.order(subset.values,subset.valid,settings).map(i=>ids[i])
+      }
+      const total=ids.length
+      ids=ids.slice(offset,offset+limit)
+      const result=table(project.map(name=>{
+        const {type,values,valid}=fields.get(name)
+        if(type==='int32')return {name,type,...api.gather(values,ids,valid)}
+        return {name,type,values:Array.from(ids,i=>values[i]),
+          valid:valid.length?Uint8Array.from(ids,i=>valid[i]):new Uint8Array()}
+      }))
+      return {table:result,ids,total}
+    }
+    return Object.freeze({length,column,csvChunks,query,
       schema:Object.freeze([...fields.values()].map(({name,type})=>Object.freeze({name,type}))),
       join(other,key,{rightKey=key,how='inner',maxRows=1000000}={}){
         const left=column(key),right=other.column(rightKey)
@@ -209,8 +244,7 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
     }
   }
 
-  return {
-
+  const api = {
     csvReader,fromRows,table,join,
     pivot(rowKeys,colKeys,values,height,width,{valid=new Uint8Array(),maxCells=250000}={}){
       columns(values,valid)
@@ -311,4 +345,5 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       return call([values,valid],BigInt64Array,2*values.length,(a,d,n)=>2*e.bf_window(...a,width,d,n))
     }
   }
+  return api
 }
