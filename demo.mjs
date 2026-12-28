@@ -21,7 +21,10 @@ try{
    tr.insertCell().textContent=name
    record.forEach((v,j)=>tr.insertCell().textContent=record[0]===0n&&j>=2?'—':String(v))
   })
-  const preview=ids.subarray(0,10)
+  const mode=get('order').value
+  const ordered=mode==='source'?ids:api.order(api.gather(values,ids).values,undefined,
+    {descending:mode==='desc'}).map(i=>ids[i])
+  const preview=ordered.subarray(0,10)
   const selected=api.gather(values,preview,valid)
   get('picked').textContent=ids.length===0?'No readings match. Lower the minimum.':
    'Showing '+preview.length+' of '+ids.length+' matches · original row IDs start at zero.'
@@ -42,6 +45,7 @@ try{
    ctx.fillRect(i*8,156,6,-h)
   }
  }
+ get('order').onchange=render
  for(const id of ['minimum','window']){get(id).disabled=false;get(id).oninput=render}
  render()
 }catch{get('summary').textContent='Unable to load Bloodframe. Serve the web folder over HTTP.'}

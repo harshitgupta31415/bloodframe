@@ -25,6 +25,8 @@
 <p role="status" id="summary">Loading Blood…</p></div>
 <div class="scroll"><table><thead><tr><th>Region</th><th>Count</th><th>Sum</th><th>Min</th><th>Max</th></tr></thead><tbody id="groups"></tbody></table></div>
 <h3>Selected readings</h3>
+<label for="order">Preview order</label>
+<select id="order"><option value="source">Original rows</option><option value="asc">Lowest first</option><option value="desc">Highest first</option></select>
 <p id="picked" role="status"></p>
 <div class="scroll"><table aria-label="Selected source rows"><thead><tr><th>Row ID</th><th>Region</th><th>Reading</th></tr></thead><tbody id="sample"></tbody></table></div>
 <div class="controls"><label for="window">Rolling window · rows</label><output for="window" id="width"></output><input type="range" min="1" max="30" value="7" id="window" disabled></div>

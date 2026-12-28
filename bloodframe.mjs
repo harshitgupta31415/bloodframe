@@ -43,6 +43,19 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
     if (!(values instanceof Int32Array && valid instanceof Uint8Array)) throw TypeError('Expected Int32Array and Uint8Array')
   }
   return {
+    order(values,valid=new Uint8Array(),{descending=false,nulls='last'}={}) {
+      columns(values,valid)
+      if(typeof descending!=='boolean'||!['first','last'].includes(nulls))
+        throw TypeError('Expected boolean descending and first or last null placement')
+      return call([values,valid],Uint32Array,2*values.length,(a,d,n)=>
+        e.bf_order(...a,Number(descending),Number(nulls==='first'),d,n))
+    },
+    profile(values,valid=new Uint8Array()) {
+      columns(values,valid)
+      const [rows,missing,zeros,lo,hi]=Array.from(call([values,valid],BigInt64Array,5,
+        (a,d,n)=>e.bf_profile(...a,d,n)===1?5:-1),Number)
+      return {rows,missing,zeros,min:rows===missing?null:lo,max:rows===missing?null:hi}
+    },
     select(values,low,high,valid=new Uint8Array()) {
       columns(values,valid)
       for(const x of [low,high]) if(!Number.isInteger(x)||x < -2147483648||x > 2147483647) throw RangeError('Expected int32 bounds')
