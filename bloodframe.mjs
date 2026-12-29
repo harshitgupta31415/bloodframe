@@ -535,8 +535,23 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
     return Object.freeze({explain,runBatch,batches,reduce,csv})
   }
 
+  // Bulk integer tables have no missing cells or embedded newlines.
+  // A required header guards the column order before parsing any records.
+  function numericCsv(bytes,names,{delimiter=',',maxRows=1000000}={}){
+    const at=numericStart(bytes,names,delimiter,maxRows)
+    const input=bytes.subarray(at),width=names.length
+    const capacity=Math.min(Math.ceil(input.length/2),maxRows*width)
+    const values=call([input],Int32Array,capacity,(a,p,n)=>{
+      const rows=e.bf_csv_i32(...a,width,delimiter.charCodeAt(0),p,n)
+      if(rows===-2)throw RangeError('Exceeded row budget')
+      if(rows<0)throw RangeError('Invalid integer CSV')
+      return rows*width
+    })
+    return {names:names.slice(),length:values.length/width,values}
+  }
+
   const api = {
-    csvReader,fromRows,table,join,plan,
+    numericCsv,csvReader,fromRows,table,join,plan,
     pivot(rowKeys,colKeys,values,height,width,{valid=new Uint8Array(),maxCells=250000}={}){
       columns(values,valid)
       positive(height);positive(width)
@@ -649,9 +664,11 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       // A sparse result is signalled before any output writes.
       if(keys.length){
         let sparse=false
-        const capacity=5*Math.min(65536,Math.max(256,keys.length*2))
+        // At most 128 MiB including inputs and result workspace.
+        const roll=keys.length>=65536&&keys.length<=2500000
+        const capacity=5*(roll?keys.length:Math.min(65536,Math.max(256,keys.length*2)))
         const packed=call([keys,values,keyValid,valid],BigInt64Array,capacity,(args,p,n)=>{
-          const groups=e.bf_compact_groups(...args,p,n)
+          const groups=roll?e.bf_rollup(...args,p,n):e.bf_compact_groups(...args,p,n)
           if(groups===-2){sparse=true;return 0}
           return groups*5
         })
@@ -723,4 +740,23 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
     }
   }
   return api
+}
+
+export function numericStart(bytes,names,delimiter,maxRows){
+  if(!(bytes instanceof Uint8Array)||!Array.isArray(names)||!names.length||names.length>1024||
+     new Set(names).size!==names.length||!Number.isInteger(maxRows)||maxRows<0||maxRows>2147483647||
+     ![',',';','|','\t'].includes(delimiter))
+    throw TypeError('Invalid numeric CSV options')
+  for(const name of names){
+    if(typeof name!=='string'||!name.trim()||!name.isWellFormed()||/[\r\n"\0]/.test(name)||name.includes(delimiter))
+      throw TypeError('Expected unique plain column names')
+  }
+  const header=new TextEncoder().encode(names.join(delimiter))
+  let at=header.length
+  if(!header.every((v,i)=>v===bytes[i]))throw RangeError('Unexpected header')
+  if(at!==bytes.length){
+    if(bytes[at]===13)at++
+    if(bytes[at++]!==10)throw RangeError('Unexpected header')
+  }
+  return at
 }

@@ -7,22 +7,23 @@
 <script defer src="./github-stars.js"></script><script defer src="./volume.js"></script>
 <script type="module" src="./demo.mjs"></script>
 <link rel="stylesheet" href="./family.css"><script defer src="./family.js"></script>
+<link rel="stylesheet" href="./scale.css"><script defer src="./scale.js"></script>
 </head><body class="library">
 <div class="family" role="navigation" aria-label="Bloodstride projects">
 <a href="https://bloodstride-labs.vercel.app/"><svg aria-hidden="true" viewBox="0 0 20 26"><path fill="#ff4d37" d="M10 0C8 6 1 11 1 17a9 9 0 0018 0C19 11 12 6 10 0Z"/><path fill="#8a0c1c" d="M10 9v15c9-2 8-8 0-15Z"/></svg>Bloodstride Labs</a>
 <a href="https://bloodstride-labs.vercel.app/docs/bloodframe/">Docs</a><a href="https://bloodstride-labs.vercel.app/contribute?project=bloodframe">Contribute</a>
 <select aria-label="Switch project"><option value="https://bloodstride-labs.vercel.app/#projects">All projects</option><option value="https://forgestride.vercel.app/">Forgestride</option><option value="https://pulse-asgi.vercel.app/">Pulse ASGI</option><option value="https://bloodframe.vercel.app/" selected>Bloodframe</option><option value="https://windowjoin.vercel.app/">Windowjoin</option><option value="https://mathstride.vercel.app/">Mathstride</option><option value="https://csvstride.vercel.app/">Csvstride</option><option value="https://jsonstride.vercel.app/">Jsonstride</option><option value="https://textstride.vercel.app/">Textstride</option><option value="https://sheetstride-eta.vercel.app/">Sheetstride</option><option value="https://docstride.vercel.app/">Docstride</option><option value="https://pagestride.vercel.app/">Pagestride</option><option value="https://maskstride.vercel.app/">Maskstride</option><option value="https://runmask.vercel.app/">Runmask</option><option value="https://framegate.vercel.app/">Framegate</option><option value="https://peakstride-two.vercel.app/">Peakstride</option></select></div>
 <div class="workbench-link"><a href="./workbench/"><span>Join two CSV tables</span> <b>Open workbench →</b></a></div>
-<header><a href="#demo">Live demo</a><a href="#benchmarks">Grouping</a><a href="#install">Setup</a><a class="github-star" data-star-repo="Bloodstride-Labs/bloodframe" href="https://github.com/Bloodstride-Labs/bloodframe" aria-label="Star bloodframe on GitHub" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.9L12 18l-6.2 3.1L7 14.2 2 9.3l6.9-1Z"/></svg>Star<small class="star-extra">on GitHub</small><span class="star-count" hidden></span></a></header>
+<header><a href="#demo">Live demo</a><a href="#benchmarks">Benchmarks</a><a href="#install">Setup</a><a class="github-star" data-star-repo="Bloodstride-Labs/bloodframe" href="https://github.com/Bloodstride-Labs/bloodframe" aria-label="Star bloodframe on GitHub" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.9L12 18l-6.2 3.1L7 14.2 2 9.3l6.9-1Z"/></svg>Star<small class="star-extra">on GitHub</small><span class="star-count" hidden></span></a></header>
 <main><div class="hero3"><div><div class="eyeline">Columnar analytics · experimental</div>
 <h1>Bloodframe</h1><p>Filter nullable readings, retrieve the original rows, group by region and track moving averages.</p>
-<a class="primary" href="#demo">Try the demo ↓</a><a href="https://github.com/Bloodstride-Labs/bloodframe#readme">Read the API ↗</a></div>
+<a class="primary" href="#demo">Try the demo ↓</a><a href="https://github.com/Bloodstride-Labs/bloodframe#readme">Read the API ↗</a><a href="#benchmarks">CSV results ↓</a></div>
 <figure><canvas id="volume" data-model="bloodframe" width="720" height="640" role="img" aria-label="Database with a query table"></canvas><button id="rotate" type="button">Pause rotation</button></figure></div>
 <div class="features"><article><span class="eyeline">01</span><h3>Filter</h3><p>Keep stable row IDs through inclusive range filters and null checks.</p></article><article><span class="eyeline">02</span><h3>Aggregate</h3><p>Calculate count, sum and extrema in a single scan of selected IDs.</p></article><article><span class="eyeline">03</span><h3>Window</h3><p>Track a moving sum and valid count with constant extra space.</p></article></div>
 <h2 id="demo">Live demo</h2>
 <p>Explore a synthetic table of 120 readings. The threshold controls the grouped results. The chart shows a rolling mean over the original sequence, skipping missing readings.</p>
 <section aria-label="Query workspace"><div class="controls">
-<label for="minimum">Minimum reading</label><output for="minimum" id="cut"></output><input type="range" min="-20" max="90" value="20" id="minimum" disabled>
+<label for="minimum">Minimum reading</label><output for="minimum" id="cut"></output><input type="range" min="-20" max="90" value="20" id="minimum" disabled><button id="reset-demo" type="button">Reset controls</button>
 <p role="status" id="summary">Loading Blood…</p></div>
 <div class="scroll"><table><thead><tr><th>Region</th><th>Count</th><th>Sum</th><th>Min</th><th>Max</th></tr></thead><tbody id="groups"></tbody></table></div>
 <h3>Selected readings</h3>
@@ -32,7 +33,30 @@
 <div class="scroll"><table aria-label="Selected source rows"><thead><tr><th>Row ID</th><th>Region</th><th>Reading</th></tr></thead><tbody id="sample"></tbody></table></div>
 <div class="controls"><label for="window">Rolling window · rows</label><output for="window" id="width"></output><input type="range" min="1" max="30" value="7" id="window" disabled></div>
 <canvas id="series" width="960" height="200" aria-label="Trailing mean of readings"></canvas></section>
-<section class="quick" id="benchmarks">
+<section class="scale-report quick" id="benchmarks">
+<div class="scale-kicker">Benchmarks / One million rows</div>
+<h2>CSV ingestion and grouping</h2>
+<p class="scale-intro">A warm Bloodframe worker pool took 17.8% less time than Polars to read the same 20.28 MB numeric CSV. Each run checked all three million integer values.</p>
+<div class="scale-panel">
+  <div class="scale-head">
+    <div aria-live="polite" aria-atomic="true">
+      <div class="scale-label" data-scale="label">Median time</div>
+      <div class="scale-big" data-scale="value">62.544 ms</div>
+      <div class="scale-lead" data-scale="delta"></div>
+    </div>
+    <div class="scale-filters">
+      <label>Workload<select data-scale="choice"><option value="wasm">CSV · WebAssembly</option><option value="join">Left join · 1M × 1M</option><option value="csv">CSV · Native</option><option value="dense">250k compact groups</option><option value="sparse">250k sparse groups</option><option value="mostly_unique">900k groups</option></select></label>
+    </div>
+  </div>
+  <div class="scale-meta"><div data-scale="detail"></div><b data-scale="direction">Lower is better</b></div>
+  <div data-scale="rows" role="list" aria-label="Comparison results"></div>
+</div>
+<p class="scale-note" data-scale="note"></p>
+<p class="scale-note">Core i5-13420H · Windows 11 · In-memory synthetic data. For CSV the schema is known, with signed int32 values and no missing cells. File reads and output verification are excluded.</p>
+<div class="scale-links"><a href="https://github.com/Bloodstride-Labs/bloodframe/tree/main/bench/wasm-csv">Wasm results and usage ↗</a><a href="https://github.com/Bloodstride-Labs/bloodframe/tree/main/bench/million">Native results ↗</a><a href="#grouping">Merge batches ↓</a></div>
+<script type="application/json" data-scale="data">{"metrics":{"ms":"Median time"},"groups":{"wasm":{"detail":"Wasm \u00b7 12 workers \u00b7 96 pairs","note":"Bloodframe finished first in 92 of 96 pairs. Pool startup took 578\u2013695 ms and is excluded. This is a warm Node.js worker pool with shared buffers. Browser timings may differ.","series":{"all":[{"name":"Bloodframe Wasm","ms":62.544},{"name":"Polars","ms":76.082}]}},"join":{"series":{"all":[{"name":"Bloodframe native","ms":19.179},{"name":"Polars","ms":105.563},{"name":"pandas","ms":211.398}]},"detail":"Native \u00b7 4 rounds \u00b7 12 timings","note":"Earlier native comparison using the Blood C API, Polars 2.2.0 and pandas 3.1.2. These workloads were measured separately from the WebAssembly worker pool."},"csv":{"series":{"all":[{"name":"Bloodframe native","ms":9.72},{"name":"Polars","ms":57.603},{"name":"pandas","ms":314.205}]},"detail":"Native \u00b7 4 rounds \u00b7 12 timings","note":"Earlier native comparison using the Blood C API, Polars 2.2.0 and pandas 3.1.2. These workloads were measured separately from the WebAssembly worker pool."},"dense":{"series":{"all":[{"name":"Bloodframe native","ms":47.224},{"name":"Polars","ms":118.052},{"name":"pandas","ms":315.798}]},"detail":"Native \u00b7 4 rounds \u00b7 12 timings","note":"Earlier native comparison using the Blood C API, Polars 2.2.0 and pandas 3.1.2. These workloads were measured separately from the WebAssembly worker pool."},"sparse":{"series":{"all":[{"name":"Bloodframe native","ms":44.625},{"name":"Polars","ms":114.275},{"name":"pandas","ms":393.832}]},"detail":"Native \u00b7 4 rounds \u00b7 12 timings","note":"Earlier native comparison using the Blood C API, Polars 2.2.0 and pandas 3.1.2. These workloads were measured separately from the WebAssembly worker pool."},"mostly_unique":{"series":{"all":[{"name":"Bloodframe native","ms":62.924},{"name":"Polars","ms":243.133},{"name":"pandas","ms":718.158}]},"detail":"Native \u00b7 4 rounds \u00b7 12 timings","note":"Earlier native comparison using the Blood C API, Polars 2.2.0 and pandas 3.1.2. These workloads were measured separately from the WebAssembly worker pool."}}}</script>
+</section>
+<section class="quick" id="grouping">
 <h2>Merge totals across batches</h2>
 <p>Send one summary per partition. Bloodframe combines counts, sums and extrema by signed key without loading the original rows again. A group with no measurements stays distinct from a group whose sum is zero.</p>
 <pre><code>const api = await (await import('./bloodframe.mjs')).createBloodframe()

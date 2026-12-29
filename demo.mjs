@@ -47,5 +47,9 @@ try{
  }
  get('order').onchange=render
  for(const id of ['minimum','window']){get(id).disabled=false;get(id).oninput=render}
+ get('reset-demo').onclick=()=>{
+  for(const id of ['minimum','window'])get(id).value=get(id).defaultValue
+  render()
+ }
  render()
 }catch{get('summary').textContent='Unable to load Bloodframe. Serve the web folder over HTTP.'}
