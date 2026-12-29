@@ -13,7 +13,7 @@
 <a href="https://bloodstride-labs.vercel.app/docs/bloodframe/">Docs</a><a href="https://bloodstride-labs.vercel.app/contribute?project=bloodframe">Contribute</a>
 <select aria-label="Switch project"><option value="https://bloodstride-labs.vercel.app/#projects">All projects</option><option value="https://forgestride.vercel.app/">Forgestride</option><option value="https://pulse-asgi.vercel.app/">Pulse ASGI</option><option value="https://bloodframe.vercel.app/" selected>Bloodframe</option><option value="https://windowjoin.vercel.app/">Windowjoin</option><option value="https://mathstride.vercel.app/">Mathstride</option><option value="https://csvstride.vercel.app/">Csvstride</option><option value="https://jsonstride.vercel.app/">Jsonstride</option><option value="https://textstride.vercel.app/">Textstride</option><option value="https://sheetstride-eta.vercel.app/">Sheetstride</option><option value="https://docstride.vercel.app/">Docstride</option><option value="https://pagestride.vercel.app/">Pagestride</option><option value="https://maskstride.vercel.app/">Maskstride</option><option value="https://runmask.vercel.app/">Runmask</option><option value="https://framegate.vercel.app/">Framegate</option><option value="https://peakstride-two.vercel.app/">Peakstride</option></select></div>
 <div class="workbench-link"><a href="./workbench/"><span>Join two CSV tables</span> <b>Open workbench →</b></a></div>
-<header><a href="#demo">Live demo</a><a href="#benchmarks">Roadmap</a><a href="#install">Setup</a><a class="github-star" data-star-repo="Bloodstride-Labs/bloodframe" href="https://github.com/Bloodstride-Labs/bloodframe" aria-label="Star bloodframe on GitHub" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.9L12 18l-6.2 3.1L7 14.2 2 9.3l6.9-1Z"/></svg>Star<small class="star-extra">on GitHub</small><span class="star-count" hidden></span></a></header>
+<header><a href="#demo">Live demo</a><a href="#benchmarks">Grouping</a><a href="#install">Setup</a><a class="github-star" data-star-repo="Bloodstride-Labs/bloodframe" href="https://github.com/Bloodstride-Labs/bloodframe" aria-label="Star bloodframe on GitHub" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.9L12 18l-6.2 3.1L7 14.2 2 9.3l6.9-1Z"/></svg>Star<small class="star-extra">on GitHub</small><span class="star-count" hidden></span></a></header>
 <main><div class="hero3"><div><div class="eyeline">Columnar analytics · experimental</div>
 <h1>Bloodframe</h1><p>Filter nullable readings, retrieve the original rows, group by region and track moving averages.</p>
 <a class="primary" href="#demo">Try the demo ↓</a><a href="https://github.com/Bloodstride-Labs/bloodframe#readme">Read the API ↗</a></div>
@@ -32,7 +32,17 @@
 <div class="scroll"><table aria-label="Selected source rows"><thead><tr><th>Row ID</th><th>Region</th><th>Reading</th></tr></thead><tbody id="sample"></tbody></table></div>
 <div class="controls"><label for="window">Rolling window · rows</label><output for="window" id="width"></output><input type="range" min="1" max="30" value="7" id="window" disabled></div>
 <canvas id="series" width="960" height="200" aria-label="Trailing mean of readings"></canvas></section>
-<section class="quick" id="benchmarks"><h2>Development roadmap</h2><p>Explore selection, row lookup, grouping and rolling windows above. Schemas, data readers, joins, streaming and Python integration are planned. Comparative testing against pandas, Polars and DuckDB is tracked separately.</p><a href="https://github.com/Bloodstride-Labs/bloodframe/milestones">Explore six milestones ↗</a></section>
+<section class="quick" id="benchmarks">
+<h2>Merge totals across batches</h2>
+<p>Send one summary per partition. Bloodframe combines counts, sums and extrema by signed key without loading the original rows again. A group with no measurements stays distinct from a group whose sum is zero.</p>
+<pre><code>const api = await (await import('./bloodframe.mjs')).createBloodframe()
+const a = api.partialGroups(Int32Array.of(-8, 4), Int32Array.of(-5, 9))
+const b = api.partialGroups(Int32Array.of(-8, 10), Int32Array.of(7, 0))
+const merged = api.mergeGroups(a, b)
+// Key −8 has two rows, a sum of 2 and a range from −5 to 7.</code></pre>
+<p>Verified against 250 randomized partition trees with independent totals.</p>
+<a href="https://github.com/Bloodstride-Labs/bloodframe#merge-grouped-results-across-partitions">See the setup and limits ↗</a>
+</section>
 <section class="quick" id="install"><h2>Run locally</h2>
 <p>Clone the repository and serve its bundled WebAssembly module with Python 3. Open localhost on port 8000.</p>
 <pre><code>git clone https://github.com/Bloodstride-Labs/bloodframe.git
