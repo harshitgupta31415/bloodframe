@@ -188,6 +188,10 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       }})
   }
 
+  function isInt32Text(x){
+    return /^(0|-?[1-9][0-9]*)$/.test(x)&&Number(x)>=-2147483648&&Number(x)<=2147483647
+  }
+
   function fromRows(rows,{types={},nullMarker=''}={}){
     if(typeof nullMarker!=='string')throw TypeError('Expected string null marker')
     if(!Array.isArray(rows)||!rows.length||!Array.isArray(rows[0])||!rows[0].length)
@@ -210,7 +214,7 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
         if(x===nullMarker)continue
         valid[i]=1
         seen=true
-        if(!/^(0|-?[1-9][0-9]*)$/.test(x)||Number(x)<-2147483648||Number(x)>2147483647){
+        if(!isInt32Text(x)){
           if(Object.hasOwn(types,name)&&types[name]==='int32')
             throw RangeError('Invalid int32 at row '+(i+2)+', column '+(j+1)+' ('+name+')')
           integer=false
@@ -221,30 +225,48 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
     }))
   }
 
-  function csvReader(options={}){
+  // The buffered reader enforces whole-file limits. A plan scan releases
+  // each row after writing its typed values and bounds each record instead.
+  function csvTokenizer(options,maxRecordBytes=0){
     const decoder=new TextDecoder('utf-8',{fatal:true}),encoder=new TextEncoder()
     const delimiter=options.delimiter??','
     if(![',',';','|','\t'].includes(delimiter))throw TypeError('Invalid delimiter')
-    const fields=[],rows=[]
-    let state=0,active=true,total=0,count=0,field='',dirty=false
+    const fields=[]
+    let recordBytes=0,width=0,rowNumber=0
+    let state=0,total=0,count=0,field='',dirty=false
     function commitField(){
-      if(++count>500000)throw RangeError('CSV exceeds 500000 fields')
+      if(!maxRecordBytes){
+        count++
+        if(count>500000)throw RangeError('CSV exceeds 500000 fields')
+      }
+      if(maxRecordBytes&&fields.length>=1024)throw RangeError('CSV exceeds 1024 columns')
       fields.push(field)
       field=''
     }
     function commitRow(){
       commitField()
-      if(rows.length&&rows[0].length!==fields.length)throw RangeError('Wrong width at row '+(rows.length+1))
-      rows.push(fields.splice(0))
+      rowNumber++
+      if(!width)width=fields.length
+      if(width!==fields.length)throw RangeError('Wrong width at row '+rowNumber)
       dirty=false
+      recordBytes=0
+      return fields.splice(0)
     }
-    function consume(bytes,stream){
+    return function* consume(bytes,stream){
       if(!(bytes instanceof Uint8Array))throw TypeError('Expected UTF-8 byte chunks')
-      total+=bytes.length
-      if(total>16*1024*1024)throw RangeError('CSV exceeds 16 MiB')
+      if(!maxRecordBytes){
+        total+=bytes.length
+        if(total>16*1024*1024)throw RangeError('CSV exceeds 16 MiB')
+      }
       // Streaming decode handles a BOM or code point split over chunk boundaries.
       const src=encoder.encode(decoder.decode(bytes,{stream}))
-      if(!src.length)return
+      if(!src.length){
+        if(!stream){
+          if(state===2)throw SyntaxError('Truncated quoted field')
+          if(dirty)yield commitRow()
+        }
+        return
+      }
       const actions=call([src],Uint8Array,src.length,(a,p,n)=>{
         state=e.bf_delimited(...a,delimiter.charCodeAt(0),state,p,n)
         if(state<0)throw SyntaxError('Unexpected quote or text after closing quote')
@@ -253,33 +275,268 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       const decode=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true})
       let start=0
       for(let i=0;i<src.length;i++){
+        // CR already ended the record, so skip the optional LF in CRLF.
+        if(maxRecordBytes&&!(actions[i]===0&&src[i]===10)){
+          recordBytes++
+          if(recordBytes>maxRecordBytes)
+            throw RangeError('Exceeded maxRecordBytes at row '+(rowNumber+1))
+        }
         if(actions[i]===1){dirty=true;continue}
         if(start<i)field+=decode.decode(src.subarray(start,i))
         start=i+1
-        if(actions[i]===3)commitRow()
+        if(actions[i]===3)yield commitRow()
         else if(actions[i]===2){commitField();dirty=true}
         else if(src[i]===34)dirty=true
       }
       if(start<src.length)field+=decode.decode(src.subarray(start))
     }
+  }
+
+  function csvReader(options={}){
+    const consume=csvTokenizer(options),rows=[]
+    let active=true
     return {
       push(chunk){
         if(!active)throw Error('Reader closed')
-        try{consume(chunk,true)}catch(error){active=false;throw error}
+        try{for(const row of consume(chunk,true))rows.push(row)}
+        catch(error){active=false;throw error}
       },
       finish(){
         if(!active)throw Error('Reader closed')
         active=false
-        consume(new Uint8Array(),false)
-        if(state===2)throw SyntaxError('Truncated quoted field')
-        if(dirty)commitRow()
+        for(const row of consume(new Uint8Array(),false))rows.push(row)
         return fromRows(rows,options)
       }
     }
   }
 
+  // Resolve dependencies once, before a scanner ever opens a column.
+  function plan(schema, options={}){
+    const record = x=>x && typeof x==='object' && !Array.isArray(x)
+    function check(obj, allowed){
+      if(!record(obj)||Object.keys(obj).some(k=>!allowed.includes(k)))
+        throw TypeError('Unexpected plan option')
+    }
+    check(options,['where','project','aggregate'])
+    if(!Array.isArray(schema)||!schema.length||schema.length>1024)
+      throw TypeError('Expected 1 to 1024 schema fields')
+    const fields=new Map()
+    for(const {name,type} of schema){
+      if(typeof name!=='string'||!name.trim()||fields.has(name)||!['int32','utf8'].includes(type))
+        throw TypeError('Invalid or duplicate field')
+      fields.set(name,type)
+    }
+    const requireInt=name=>{
+      if(fields.get(name)!=='int32')throw TypeError('Expected an int32 field: '+String(name))
+      return name
+    }
+    const {where=[],aggregate}=options
+    if(!Array.isArray(where)||where.length>128)throw RangeError('Invalid predicate list')
+    const predicates=Array.from(where,term=>{
+      check(term,['name','min','max'])
+      const {name,min=-2147483648,max=2147483647}=term
+      if(![min,max].every(x=>Number.isInteger(x)&&x>=-2147483648&&x<=2147483647)||min>max)
+        throw RangeError('Expected inclusive int32 bounds')
+      return {name:requireInt(name),min,max}
+    })
+    let grouped
+    if(aggregate!==undefined){
+      check(aggregate,['by','value'])
+      grouped={by:requireInt(aggregate.by),value:requireInt(aggregate.value)}
+    }
+    const defaults=grouped?[...new Set([grouped.by,grouped.value])]:[...fields.keys()]
+    const names=options.project===undefined?defaults:options.project
+    if(!Array.isArray(names)||!names.length||new Set(names).size!==names.length)
+      throw RangeError('Expected a nonempty unique projection')
+    const project=Array.from(names,requireInt)
+    if(grouped&&(!project.includes(grouped.by)||!project.includes(grouped.value)))
+      throw TypeError('Aggregate inputs must be projected')
+    const outputs=grouped?defaults:project
+    const needed=new Set([...outputs,...predicates.map(p=>p.name)])
+    const required=[...fields.keys()].filter(name=>needed.has(name))
+
+    function explain(){
+      const nodes=[{op:'scan',columns:required.map(name=>({name,type:fields.get(name)}))}]
+      if(predicates.length)nodes.push({op:'filter',where:predicates.map(p=>({...p}))})
+      nodes.push({op:'project',columns:outputs.slice()})
+      if(grouped)nodes.push({op:'aggregate',...grouped,metrics:['count','sum','min','max']})
+      return nodes
+    }
+
+    // A source may be an existing table or a lazy {length, column(name)} reader.
+    function runBatch(batch){
+      const n=batch?.length
+      if(!Number.isInteger(n)||n<0||n>2147483647||typeof batch.column!=='function')
+        throw TypeError('Invalid batch source')
+      return execute(batch,n,Infinity)
+    }
+    function execute(batch,n,maxBatchBytes){
+      const cache=new Map()
+      let bytesRead=0
+      function read(name){
+        if(!cache.has(name)){
+          if(n*4>maxBatchBytes-bytesRead)throw RangeError('Exceeded maxBatchBytes')
+          const {values,valid=new Uint8Array(),type='int32'}=batch.column(name)
+          columns(values,valid)
+          if(type!=='int32'||values.length!==n||(valid.length&&valid.length!==n))
+            throw RangeError('Column does not match schema: '+name)
+          bytesRead+=values.byteLength+valid.byteLength
+          if(bytesRead>maxBatchBytes)throw RangeError('Exceeded maxBatchBytes')
+          cache.set(name,{values,valid})
+        }
+        return cache.get(name)
+      }
+      let ids
+      for(const {name,min,max} of predicates){
+        if(ids?.length===0)break
+        const {values,valid}=read(name)
+        ids=ids===undefined ? api.select(values,min,max,valid) :
+          call([values,valid,ids],Uint32Array,ids.length,(a,p,size)=>e.bf_refine(...a,min,max,p,size))
+      }
+      if(ids===undefined){
+        if(n>33554432)throw RangeError('Batch exceeds row ID budget')
+        ids=Uint32Array.from({length:n},(_,i)=>i)
+      }
+      function gather(name){
+        if(!ids.length)return {values:new Int32Array(),valid:new Uint8Array()}
+        const {values,valid}=read(name)
+        return api.gather(values,ids,valid)
+      }
+      if(grouped){
+        const key=gather(grouped.by)
+        const measure=grouped.value===grouped.by?key:gather(grouped.value)
+        const state=api.partialGroups(key.values,measure.values,{keyValid:key.valid,valid:measure.valid})
+        return {state,inputRows:n,selectedRows:ids.length,bytesRead}
+      }
+      const result=project.map(name=>({name,type:'int32',...gather(name)}))
+      return {ids,columns:result,inputRows:n,selectedRows:ids.length,bytesRead}
+    }
+    // Do not open the next batch until the consumer requests it. Closing this
+    // generator also closes the upstream iterator, including on budget errors.
+    async function* batches(source, limits={}){
+      check(limits,['maxBatchRows','maxBatchBytes','maxRows','signal'])
+      const {maxBatchRows=65536,maxBatchBytes=64*1024*1024,
+             maxRows=Number.MAX_SAFE_INTEGER,signal}=limits
+      requireLimit(maxBatchRows,1000000,'maxBatchRows')
+      requireLimit(maxBatchBytes,128*1024*1024,'maxBatchBytes')
+      requireLimit(maxRows,Number.MAX_SAFE_INTEGER,'maxRows')
+      const checkSignal=()=>signal?.throwIfAborted()
+      let offset=0
+      checkSignal()
+      for await(const batch of source){
+        checkSignal()
+        const n=batch?.length
+        if(!Number.isSafeInteger(n)||n<0||typeof batch.column!=='function')
+          throw TypeError('Invalid batch source')
+        if(n>maxBatchRows)throw RangeError('Exceeded maxBatchRows')
+        if(n>maxRows-offset)throw RangeError('Exceeded maxRows')
+        const output=execute(batch,n,maxBatchBytes)
+        checkSignal()
+        yield {offset,...output}
+        offset+=n
+        checkSignal()
+      }
+      checkSignal()
+    }
+    function requireLimit(value,max,name,min=0){
+      if(!Number.isSafeInteger(value)||value<min||value>max)
+        throw RangeError('Invalid '+name)
+    }
+
+    async function reduce(source,options={}){
+      if(!grouped)throw TypeError('Expected an aggregate plan')
+      check(options,['maxGroups','maxBatchRows','maxBatchBytes','maxRows','signal'])
+      const {maxGroups=100000,...limits}=options
+      requireLimit(maxGroups,500000,'maxGroups')
+      let state={labels:new Int32Array(),stats:new BigInt64Array()}
+      let inputRows=0,selectedRows=0,bytesRead=0,batchCount=0,peakBatchRows=0,peakBatchBytes=0
+      for await(const result of batches(source,limits)){
+        if(result.state.labels.length>maxGroups)throw RangeError('Exceeded maxGroups')
+        if(result.state.labels.length){
+          state=state.labels.length?api.mergeGroups(state,result.state):result.state
+          if(state.labels.length>maxGroups)throw RangeError('Exceeded maxGroups')
+        }
+        inputRows+=result.inputRows
+        selectedRows+=result.selectedRows
+        bytesRead+=result.bytesRead
+        batchCount++
+        if(!Number.isSafeInteger(bytesRead)||!Number.isSafeInteger(batchCount))
+          throw RangeError('Scan counters exceed safe integer range')
+        peakBatchRows=Math.max(peakBatchRows,result.inputRows)
+        peakBatchBytes=Math.max(peakBatchBytes,result.bytesRead)
+      }
+      return {state,inputRows,selectedRows,bytesRead,batchCount,peakBatchRows,peakBatchBytes}
+    }
+    // Decode only plan dependencies into typed columns. Extra CSV fields still
+    // participate in UTF-8, quoting and record-width validation.
+    async function* csv(chunks,options={}){
+      check(options,['batchRows','delimiter','nullMarker','maxRecordBytes','signal'])
+      const {batchRows=4096,delimiter=',',nullMarker='',maxRecordBytes=1048576,signal}=options
+      requireLimit(batchRows,65536,'batchRows',1)
+      requireLimit(maxRecordBytes,16*1024*1024,'maxRecordBytes',1)
+      if(typeof nullMarker!=='string')throw TypeError('Expected string nullMarker')
+      const consume=csvTokenizer({delimiter},maxRecordBytes)
+      const capacity=Math.min(batchRows,Math.floor(1000000/required.length))
+      let indices,blocks,length=0,line=0
+
+      function page(blocks,length){
+        const data=new Map(blocks.map(({name,values,valid})=>[name,{
+          values:values.subarray(0,length),valid:valid.subarray(0,length)
+        }]))
+        return {length,column(name){
+          if(!data.has(name))throw RangeError('Column outside scan: '+name)
+          return data.get(name)
+        }}
+      }
+      function* collect(bytes,stream){
+        for(const row of consume(bytes,stream)){
+          line++
+          if(line===1){
+            const names=new Map(row.map((name,i)=>[name,i]))
+            if(names.size!==row.length||row.some(name=>!name.trim()))
+              throw TypeError('Expected unique CSV column names')
+            indices=required.map(name=>{
+              if(!names.has(name))throw RangeError('Missing CSV column: '+name)
+              return names.get(name)
+            })
+            continue
+          }
+          if(!length)blocks=required.map((name,i)=>({name,index:indices[i],
+            values:new Int32Array(capacity),valid:new Uint8Array(capacity)}))
+          for(const {name,index,values,valid} of blocks){
+            const cell=row[index]
+            if(cell===nullMarker)continue
+            if(!isInt32Text(cell))
+              throw RangeError('Invalid int32 at row '+line+', column '+(index+1)+' ('+name+')')
+            values[length]=Number(cell)
+            valid[length]=1
+          }
+          if(++length===capacity){
+            yield page(blocks,length)
+            signal?.throwIfAborted()
+            blocks=undefined
+            length=0
+          }
+        }
+      }
+      signal?.throwIfAborted()
+      for await(const chunk of chunks){
+        signal?.throwIfAborted()
+        if(!(chunk instanceof Uint8Array))throw TypeError('Expected UTF-8 byte chunks')
+        for(let i=0;i<chunk.length;i+=65536)
+          yield* collect(chunk.subarray(i,i+65536),true)
+      }
+      signal?.throwIfAborted()
+      yield* collect(new Uint8Array(),false)
+      if(!indices)throw TypeError('Expected a CSV header')
+      if(length)yield page(blocks,length)
+    }
+
+    return Object.freeze({explain,runBatch,batches,reduce,csv})
+  }
+
   const api = {
-    csvReader,fromRows,table,join,
+    csvReader,fromRows,table,join,plan,
     pivot(rowKeys,colKeys,values,height,width,{valid=new Uint8Array(),maxCells=250000}={}){
       columns(values,valid)
       positive(height);positive(width)
@@ -387,6 +644,26 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
       columns(values,valid)
       if(keys.length!==values.length || (valid.length&&valid.length!==keys.length))
         throw RangeError('Mismatched group columns')
+      if(keyValid.length&&keyValid.length!==keys.length)throw RangeError('Mismatched key validity')
+      // Dense ranges avoid sorting and a separate array of selected IDs.
+      // A sparse result is signalled before any output writes.
+      if(keys.length){
+        let sparse=false
+        const capacity=5*Math.min(65536,Math.max(256,keys.length*2))
+        const packed=call([keys,values,keyValid,valid],BigInt64Array,capacity,(args,p,n)=>{
+          const groups=e.bf_compact_groups(...args,p,n)
+          if(groups===-2){sparse=true;return 0}
+          return groups*5
+        })
+        if(!sparse){
+          const labels=new Int32Array(packed.length/5),stats=new BigInt64Array(labels.length*4)
+          for(let j=0;j<labels.length;j++){
+            labels[j]=Number(packed[5*j])
+            for(let k=0;k<4;k++)stats[4*j+k]=packed[5*j+k+1]
+          }
+          return {labels,stats}
+        }
+      }
       const {labels,codes,ids}=api.groupIndex(keys,keyValid)
       const selected=valid.length?api.required(keys.length,[keyValid,valid]):ids
       const stats=labels.length?api.group(codes,values,selected,labels.length):new BigInt64Array()
