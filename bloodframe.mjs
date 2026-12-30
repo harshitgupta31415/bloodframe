@@ -550,8 +550,69 @@ export async function createBloodframe(source = new URL('./bloodframe.wasm', imp
     return {names:names.slice(),length:values.length/width,values}
   }
 
+  // No worker pool or full input table is required. Consume the header
+  // once, then retain just the unfinished record at the end of a page.
+  async function* numericCsvBatches(chunks,names,{delimiter=',',maxRows=1000000,
+                                                   blockBytes=262144,signal}={}){
+    if(!Number.isSafeInteger(blockBytes)||blockBytes<1||blockBytes>4194304)
+      throw RangeError('Use a block size between 1 byte and 4 MiB')
+    if(!Array.isArray(names)||names.length===0||names.length>1024)
+      throw TypeError('Expected column names')
+    const columns=Object.freeze(names.slice()),width=columns.length
+    const header=new TextEncoder().encode(columns.join(delimiter))
+    numericStart(header,columns,delimiter,maxRows)
+    if(header.length>1048576)throw RangeError('Header exceeds 1 MiB')
+    // Even the longest possible numeric record must fit the scratch buffer.
+    const buffer=new Uint8Array(Math.max(blockBytes,14*width+1))
+    let filled=0,offset=0,compared=0,cr=false,readingHeader=true
+    function flush(final){
+      const capacity=Math.min(Math.ceil(filled/2),(maxRows-offset)*width)
+      const data=call([buffer.subarray(0,filled)],Int32Array,1+capacity,(args,p,size)=>{
+        const rows=e.bf_csv_page(...args,width,delimiter.charCodeAt(0),Number(final),p+4,size-1,p,1)
+        if(rows===-2)throw RangeError('Exceeded row budget')
+        if(rows<0)throw RangeError('Invalid integer CSV in block starting at row '+(offset+1))
+        return 1+rows*width
+      })
+      const used=data[0],values=data.subarray(1)
+      if(used<=0||used>filled||!values.length)throw RangeError('Unterminated numeric record')
+      buffer.copyWithin(0,used,filled)
+      filled-=used
+      const length=values.length/width
+      const page={names:columns,offset,length,values}
+      offset+=length
+      return page
+    }
+    signal?.throwIfAborted()
+    for await(const bytes of chunks){
+      signal?.throwIfAborted()
+      if(!(bytes instanceof Uint8Array))throw TypeError('Expected UTF-8 byte chunks')
+      let i=0
+      while(readingHeader&&i<bytes.length){
+        const byte=bytes[i++]
+        if(compared<header.length){
+          if(byte!==header[compared++])throw RangeError('Unexpected header')
+        }else if(byte===13&&!cr)cr=true
+        else if(byte===10)readingHeader=false
+        else throw RangeError('Unexpected header')
+      }
+      while(i<bytes.length){
+        const count=Math.min(buffer.length-filled,bytes.length-i)
+        buffer.set(bytes.subarray(i,i+count),filled)
+        i+=count
+        filled+=count
+        if(filled===buffer.length){
+          yield flush(false)
+          signal?.throwIfAborted()
+        }
+      }
+    }
+    signal?.throwIfAborted()
+    if(readingHeader&&(compared!==header.length||cr))throw RangeError('Unexpected header')
+    if(filled)yield flush(true)
+  }
+
   const api = {
-    numericCsv,csvReader,fromRows,table,join,plan,
+    numericCsvBatches,numericCsv,csvReader,fromRows,table,join,plan,
     pivot(rowKeys,colKeys,values,height,width,{valid=new Uint8Array(),maxCells=250000}={}){
       columns(values,valid)
       positive(height);positive(width)
